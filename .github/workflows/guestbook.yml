@@ -1,0 +1,46 @@
+name: Guestbook
+on:
+  issues:
+    types: [labeled, unlabeled, deleted, transferred]
+permissions:
+  contents: write
+jobs:
+  update:
+    if: github.event.action == 'deleted' || github.event.action == 'transferred' || (github.event.label.name == 'guestbook' && github.actor == github.repository_owner)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const {issue, action} = context.payload
+            const file = {...context.repo, path: 'README.md'}
+            const id = '<!-- guest-' + issue.number + ' -->'
+            const start = '<!-- entries:start -->'
+            const end = '<!-- entries:end -->'
+            const escape = text => Array.from(text).slice(0, 120).map(c =>
+              /[a-zA-Z0-9 ]/.test(c) ? c : '&#' + c.codePointAt(0) + ';').join('')
+            const message = issue.title.replace(/^Guestbook:\s*/i, '').trim()
+            const user = issue.user.login
+            const date = issue.created_at.slice(0, 10)
+            for (let attempt = 0; attempt < 4; attempt++) {
+              const {data} = await github.rest.repos.getContent(file)
+              const source = Buffer.from(data.content, 'base64').toString('utf8')
+              const [before, body] = source.split(start)
+              const [table, after] = body.split(end)
+              if (!after) throw Error('Missing guestbook end marker')
+              const lines = table.trim().split(/\r?\n/)
+              const header = lines.splice(0, 2)
+              const welcome = lines.pop()
+              const rows = lines.filter(line => !line.includes(id))
+              if (action === 'labeled' && message) {
+                rows.unshift('| [' + user + '](https://github.com/' + user + ') | ' + date + ' | ' + escape(message) + ' ' + id + ' |')
+              }
+              const updated = before + start + '\n' + header.concat(rows.slice(0, 5), welcome).join('\n') + '\n' + end + after
+              if (updated === source) return
+              try {
+                await github.rest.repos.createOrUpdateFileContents({...file, sha:data.sha, message:'Update guestbook', content:Buffer.from(updated).toString('base64')})
+                return
+              } catch (error) {
+                if (error.status !== 409 || attempt === 3) throw error
+              }
+            }
